@@ -2,12 +2,13 @@
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from telegram import Chat, Message, PhotoSize
 
 from telegram_menu import MenuCallback, MenuRegistry
+from telegram_menu.models import button_key
 
 TRANSLATIONS = {
     "heading_main": {"EN": "Main menu", "DE": "Hauptmenü"},
@@ -57,7 +58,7 @@ def make_message(photo=False):
     )
 
 
-def make_update(data=None, language_code="de", photo=False, message=True):
+def make_update(data=None, language_code="de", photo=False, message=True, user_id=7):
     query = None
     if data is not None:
         query = SimpleNamespace(
@@ -71,7 +72,7 @@ def make_update(data=None, language_code="de", photo=False, message=True):
         )
     return SimpleNamespace(
         callback_query=query,
-        effective_user=SimpleNamespace(language_code=language_code),
+        effective_user=SimpleNamespace(id=user_id, language_code=language_code),
         effective_chat=SimpleNamespace(id=1),
     )
 
@@ -81,9 +82,12 @@ def context():
     return SimpleNamespace(
         user_data={},
         bot=SimpleNamespace(send_message=AsyncMock(), send_photo=AsyncMock()),
+        drop_callback_data=MagicMock(),
     )
 
 
-def press(menu_id, row, col, **kwargs):
-    """An update for pressing layout[row][col] of menu_id."""
-    return make_update(MenuCallback(menu_id, row, col), **kwargs)
+def press(registry, menu_id, row, col, owner=7, **kwargs):
+    """An update for pressing layout[row][col] of menu_id, rendered for owner."""
+    button = registry.menus[menu_id].layout[row][col]
+    data = MenuCallback(menu_id, row, col, button_key(button), owner)
+    return make_update(data, **kwargs)

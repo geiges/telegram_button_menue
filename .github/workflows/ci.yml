@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --extra dev
-      - run: uv run ruff format --check src tests examples/basic_usage.py
-      - run: uv run ruff check src tests examples/basic_usage.py
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
       - run: uv run mypy src
       - run: uv run pytest --cov-fail-under=80

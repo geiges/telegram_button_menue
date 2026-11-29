@@ -25,7 +25,14 @@ from telegram.ext import ContextTypes
 
 from .config import BACK, CLOSE, ROOT, ButtonAction, SaveFunc, TranslationDict
 from .exceptions import SaveFunctionError
-from .models import ButtonConfig, MenuCallback, MenuConfig, SaveContext, translate
+from .models import (
+    ButtonConfig,
+    MenuCallback,
+    MenuConfig,
+    SaveContext,
+    button_key,
+    translate,
+)
 from .storage import LanguageGetter, UserDataStore
 
 T = TypeVar("T")
@@ -91,6 +98,13 @@ class MenuHandlers:
 
         Order: language_getter hook, the 'language' value in the store, the
         Telegram client language, default_language.
+
+        Args:
+            update: The incoming update.
+            context: The handler context.
+
+        Returns:
+            A language code as used in the translations, e.g. "de".
         """
         if self.language_getter:
             return await _resolve(self.language_getter(update, context))
@@ -115,7 +129,17 @@ class MenuHandlers:
     async def render(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, menu: MenuConfig
     ) -> tuple[str, InlineKeyboardMarkup]:
-        """Build the HTML text and the keyboard of a menu for this user."""
+        """Build the text and the keyboard of a menu for this user.
+
+        Args:
+            update: The incoming update (gives the user).
+            context: The handler context.
+            menu: The menu to render.
+
+        Returns:
+            The HTML text and the keyboard. Only visible buttons are included,
+            and they only work for the user of update.
+        """
         language = await self.language(update, context)
         if menu.title:
             text = menu.title
@@ -129,6 +153,7 @@ class MenuHandlers:
                 label = self._t("selected", language)
                 text += f"\n({label}: <b>{html.escape(str(selected))}</b>)"
 
+        user_id = update.effective_user.id if update.effective_user else None
         rows = []
         for r, row in enumerate(menu.layout):
             buttons = []
@@ -140,11 +165,8 @@ class MenuHandlers:
                     value = await self.store.get(update, context, button.show_para)
                     if value is not None:
                         label += f" ({value})"
-                buttons.append(
-                    InlineKeyboardButton(
-                        label, callback_data=MenuCallback(menu.menu_id, r, c)
-                    )
-                )
+                data = MenuCallback(menu.menu_id, r, c, button_key(button), user_id)
+                buttons.append(InlineKeyboardButton(label, callback_data=data))
             if buttons:
                 rows.append(buttons)
         return text, InlineKeyboardMarkup(rows)
@@ -155,10 +177,15 @@ class MenuHandlers:
         context: ContextTypes.DEFAULT_TYPE,
         menu_id: str | None = None,
     ) -> None:
-        """Send a menu as a new message (the root menu by default).
+        """Send a menu as a new message.
 
         This is the handler of the start command. Call it from your own
         handlers to open any menu.
+
+        Args:
+            update: The incoming update (gives the chat and the user).
+            context: The handler context.
+            menu_id: The menu to send. Default: the root menu.
 
         Raises:
             KeyError: If menu_id is not a registered menu.
@@ -184,11 +211,26 @@ class MenuHandlers:
     async def on_callback(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
-        """Handle a press on a menu button."""
+        """Handle a press on a menu button.
+
+        Args:
+            update: An update whose callback_query.data is a MenuCallback.
+            context: The handler context.
+
+        Raises:
+            SaveFunctionError: If the save function of the button fails.
+        """
         query = update.callback_query
         if query is None or not isinstance(query.data, MenuCallback):
             return
         data = query.data
+        await query.answer()
+        user = update.effective_user
+        if data.user_id is not None and (user is None or user.id != data.user_id):
+            # In groups, only the user who opened the menu can use it.
+            # ponytail: ignored silently; add an alert text if that confuses
+            return
+
         menu = self.menus.get(data.menu_id)
         button = menu.button_at(data.row, data.col) if menu else None
         # The menu dict changed since the keyboard was sent, or the button
@@ -196,41 +238,55 @@ class MenuHandlers:
         if (
             menu is None
             or button is None
+            or button_key(button) != data.key
             or not await self._is_visible(button, update, context)
         ):
-            await self.on_expired(update, context)
+            await self._reset(update, context)
             return
 
-        await query.answer()
         if button.action is not ButtonAction.NAVIGATE:
             await self._save(update, context, menu, button)
 
         target = button.target_menu
         if target == CLOSE:
             await self._remove(query)
-            return
-        if target is None:
-            target = menu.menu_id
-        elif target == BACK:
-            target = menu.parent_menu or self.root_menu
-        elif target == ROOT:
-            target = self.root_menu
-        await self._show(update, context, self.menus[target])
+        else:
+            if target is None:
+                target = menu.menu_id
+            elif target == BACK:
+                target = menu.parent_menu or self.root_menu
+            elif target == ROOT:
+                target = self.root_menu
+            await self._show(update, context, self.menus[target])
+        self._forget(context, query)
 
     async def on_expired(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
-        """Handle a press on an outdated button: show the root menu instead.
+        """Handle a press on a button PTB no longer knows: show the root menu.
 
-        Happens when PTB's callback data cache no longer knows the button
-        (bot restart without persistence, more than 1024 buttons ago) or the
-        menu dict changed.
+        Happens after a bot restart without persistence, or when the button
+        dropped out of PTB's cache (1024 menu screens across all users).
+
+        Args:
+            update: An update whose callback_query.data is InvalidCallbackData.
+            context: The handler context.
         """
         query = update.callback_query
         if query is None:
             return
         await query.answer()
+        await self._reset(update, context)
+
+    async def _reset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._show(update, context, self.menus[self.root_menu])
+        self._forget(context, cast(CallbackQuery, update.callback_query))
+
+    @staticmethod
+    def _forget(context: ContextTypes.DEFAULT_TYPE, query: CallbackQuery) -> None:
+        """Drop the replaced keyboard from PTB's cache so it does not fill up."""
+        with suppress(KeyError):
+            context.drop_callback_data(query)
 
     async def _save(
         self,
@@ -298,13 +354,14 @@ class MenuHandlers:
                     text, parse_mode=ParseMode.HTML, reply_markup=markup
                 )
         except BadRequest as exc:
-            # Pressing "select" on the current value changes nothing.
             if "not modified" not in exc.message.lower():
                 raise
 
     @staticmethod
     async def _remove(query: CallbackQuery) -> None:
         """Delete the menu message; messages older than 48h only lose buttons."""
+        if not isinstance(query.message, Message):
+            return  # inaccessible (too old) or inline message: nothing to delete
         try:
             await query.delete_message()
         except BadRequest:

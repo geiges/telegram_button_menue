@@ -72,14 +72,14 @@ links raise `MenuConfigError` when `MenuRegistry` is created.
 
 | Key | Meaning |
 |---|---|
-| `title` / `title_key` | Text, or translation key, shown above the buttons. HTML allowed. |
+| `title` / `title_key` | Text, or translation key, shown above the buttons. Telegram HTML: write `&amp;` and `&lt;` for a literal `&` and `<`. |
 | `layout` | List of rows; each row is a list of buttons. |
 | `parameter` | Name of the value that this menu's select/toggle buttons save. |
 | `save_func` | How a `select` value is saved: the name of a registered function, or the function itself. Default `save_parameter`. |
 | `show_settings` | Show the current value of `parameter` under the title. |
 | `additional_setup` | Extra key/values saved together with every select/toggle. |
 | `parent_menu` | Where `_back` goes. Default: the root menu. |
-| `image_path` | Send the menu as a photo, with the title as caption. |
+| `image_path` | Send the menu as a photo, with the title as caption (max. 1024 characters). |
 
 **Button keys**
 
@@ -147,9 +147,18 @@ keeps that object on the server, and Telegram only gets a random id. On a
 press, the handler looks the button up in your menu dict. So there is no
 64-byte limit, and clients cannot send made-up values.
 
-PTB remembers the last 1024 keyboards. Without persistence, that memory is
-lost when the bot restarts. A press on a button PTB no longer knows shows the
-root menu again. That expired-button handler also catches expired buttons
+Other safety checks:
+
+- **Changed menu dict:** each button also stores a fingerprint. If you change
+  the menu dict and restart, an old button that now points at a different
+  button counts as expired. It doesn't trigger the new button.
+- **Group chats:** only the user a menu was opened for can press its buttons.
+  Presses by other users are ignored.
+
+PTB keeps up to 1024 menu screens (across all users) in memory. When a menu
+is replaced, its old keyboard is dropped from that memory. Without
+persistence, the memory is lost when the bot restarts. A press on a button
+PTB no longer knows shows the root menu again. That expired-button handler also catches expired buttons
 from your own code. If you don't want that, register the handlers yourself
 with `registry.build_handlers()`.
 

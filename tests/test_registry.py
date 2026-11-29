@@ -44,6 +44,7 @@ async def test_button_round_trip_through_callback_data_cache(registry, context):
     _, markup = await registry.handlers.render(
         Update(1), context, registry.menus["main"]
     )
+    expected = markup.inline_keyboard[1][0].callback_data
     sent = app.bot.callback_data_cache.process_keyboard(markup)
     raw_data = sent.inline_keyboard[1][0].callback_data
     assert isinstance(raw_data, str) and len(raw_data.encode()) <= 64
@@ -52,7 +53,7 @@ async def test_button_round_trip_through_callback_data_cache(registry, context):
         "1", User(1, "u", False), "chat", data=raw_data, message=make_message()
     )
     app.bot.callback_data_cache.process_callback_query(query)
-    assert query.data == MenuCallback("main", 1, 0)
+    assert query.data == expected
     update = Update(2, callback_query=query)
     menu_handler, expired_handler = app.handlers[0][1:]
     assert menu_handler.check_update(update)
@@ -60,5 +61,5 @@ async def test_button_round_trip_through_callback_data_cache(registry, context):
 
 
 def test_menu_callback_is_picklable_for_persistence():
-    data = MenuCallback("main", 1, 0)
+    data = MenuCallback("main", 1, 0, 42, None)
     assert pickle.loads(pickle.dumps(data)) == data

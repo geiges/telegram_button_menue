@@ -1,7 +1,9 @@
 """Data models and the loader that turns a menu dict into them."""
 
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from pathlib import Path
 from typing import Any
 
 from telegram import Update
@@ -25,11 +27,23 @@ class MenuCallback:
     PTB's arbitrary callback data keeps it on the server and sends Telegram
     only a random id. The handler looks the button up by position, so a
     client cannot inject values.
+
+    Attributes:
+        menu_id: Menu of the button.
+        row: Row of the button in the menu layout.
+        col: Column of the button in the row.
+        key: button_key() of the button. If the menu dict changed and another
+            button now sits at (row, col), the keys differ and the press is
+            treated as expired.
+        user_id: The user the menu was rendered for. Other users cannot
+            press it (matters in group chats).
     """
 
     menu_id: str
     row: int
     col: int
+    key: int
+    user_id: int | None
 
 
 @dataclass
@@ -93,6 +107,19 @@ class SaveContext:
     additional_setup: dict[str, Any]
 
 
+def button_key(button: ButtonConfig) -> int:
+    """Return a fingerprint of a button that stays the same across restarts."""
+    parts = (
+        button.text,
+        button.translation_key,
+        button.target_menu,
+        button.action.value,
+        button.parameter,
+        repr(button.value),
+    )
+    return zlib.crc32(repr(parts).encode())
+
+
 def translate(
     translations: TranslationDict, key: str, language: str, default_language: str
 ) -> str:
@@ -107,6 +134,8 @@ def translate(
 
 _BUTTON_KEYS = {f.name for f in fields(ButtonConfig)}
 _MENU_KEYS = {f.name for f in fields(MenuConfig)} - {"menu_id"}
+_BUTTON_STR_KEYS = ("text", "translation_key", "target_menu", "parameter", "show_para")
+_MENU_STR_KEYS = ("title", "title_key", "image_path", "parameter", "parent_menu")
 
 
 def load_menus(
@@ -134,19 +163,29 @@ def load_menus(
     return menus
 
 
-def _check_keys(spec: Mapping[str, Any], allowed: set[str], where: str) -> None:
+def _check_keys(
+    spec: Mapping[str, Any], allowed: set[str], str_keys: tuple[str, ...], where: str
+) -> None:
     unknown = set(spec) - allowed
     if unknown:
         raise MenuConfigError(
             f"{where}: unknown key(s) {sorted(unknown)}, allowed: {sorted(allowed)}"
         )
+    for key in str_keys:
+        if key in spec and not isinstance(spec[key], str):
+            raise MenuConfigError(f"{where}: {key!r} must be a string")
 
 
 def _load_menu(menu_id: str, spec: Mapping[str, Any]) -> MenuConfig:
     where = f"menu {menu_id!r}"
     if not isinstance(spec, Mapping):
         raise MenuConfigError(f"{where}: must be a dict")
-    _check_keys(spec, _MENU_KEYS, where)
+    _check_keys(spec, _MENU_KEYS, _MENU_STR_KEYS, where)
+    if not isinstance(spec.get("additional_setup", {}), Mapping):
+        raise MenuConfigError(f"{where}: 'additional_setup' must be a dict")
+    image_path = spec.get("image_path")
+    if image_path is not None and not Path(image_path).is_file():
+        raise MenuConfigError(f"{where}: image_path {image_path!r} is not a file")
     rows = spec.get("layout", [])
     if not isinstance(rows, list) or not all(isinstance(r, list) for r in rows):
         raise MenuConfigError(f"{where}: 'layout' must be a list of rows (lists)")
@@ -161,7 +200,7 @@ def _load_menu(menu_id: str, spec: Mapping[str, Any]) -> MenuConfig:
 def _load_button(spec: Mapping[str, Any], where: str) -> ButtonConfig:
     if not isinstance(spec, Mapping):
         raise MenuConfigError(f"{where}: must be a dict")
-    _check_keys(spec, _BUTTON_KEYS, where)
+    _check_keys(spec, _BUTTON_KEYS, _BUTTON_STR_KEYS, where)
     try:
         action = ButtonAction(spec.get("action", ButtonAction.NAVIGATE))
     except ValueError:

@@ -4,7 +4,7 @@ import pytest
 
 from telegram_menu import ButtonAction, MenuConfigError
 from telegram_menu.handlers import save_parameter
-from telegram_menu.models import load_menus, translate
+from telegram_menu.models import button_key, load_menus, translate
 
 from .conftest import TRANSLATIONS, make_menus
 
@@ -51,6 +51,10 @@ def main_with(button=None, **menu):
         (main_with(save_func="nope"), "unknown save_func"),
         (main_with(save_func=42), "'save_func' must be"),
         (main_with(show_settings=True), "'show_settings' needs"),
+        (main_with(title=5), "'title' must be a string"),
+        (main_with({"text": 5, "target_menu": "main"}), "'text' must be a string"),
+        (main_with(additional_setup=[1]), "'additional_setup' must be a dict"),
+        (main_with(image_path="/no/such.png"), "is not a file"),
     ],
 )
 def test_invalid_menus(menus, message):
@@ -76,3 +80,10 @@ def test_translate():
     assert translate(TRANSLATIONS, "button_back", "de", "en") == "Zurück"
     assert translate(TRANSLATIONS, "button_back", "fr", "en") == "Back"
     assert translate(TRANSLATIONS, "missing", "de", "en") == "missing"
+
+
+def test_button_key_is_stable_and_changes_with_the_button():
+    menus = load(make_menus())
+    first, second = menus["language"].layout[0]
+    assert button_key(first) == button_key(load(make_menus())["language"].layout[0][0])
+    assert button_key(first) != button_key(second)
