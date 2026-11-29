@@ -1,5 +1,30 @@
 # Telegram Button Menu Package - Implementation Plan
 
+> ## Status and decisions (2026-11-29)
+>
+> Version 0.1.0 is implemented. The README is the user documentation.
+> Where this plan and the code differ, these decisions win:
+>
+> - **Callback data:** buttons carry `MenuCallback(menu_id, row, col)`
+>   through PTB's `arbitrary_callback_data`. There is no string or base64
+>   format. The application must be built with
+>   `.arbitrary_callback_data(True)`.
+> - **Menu file:** a plain Python dict `{menu_id: MenuConfigDict}` that uses
+>   the Appendix A schema. The Phase 1 keys (`pattern`, `keyboard_layout`,
+>   `text_id`, `heading_id`, `save_func_call`) are **not** accepted.
+> - **Modules:** `handlers.py` has `MenuHandlers` (instead of
+>   `MenuHandlerFactory`) and the save functions. `keyboard.py` was removed:
+>   building the keyboard is part of `MenuHandlers.render`, because the
+>   visibility callbacks are async.
+> - **Registry:** pass `save_functions` to the `MenuRegistry(...)`
+>   constructor, because the menus are checked there. One callback handler
+>   serves all menus, so there is no per-menu regex pattern.
+> - **Back button:** `_back` goes to the menu's `parent_menu`, or to the root
+>   menu. There is no per-user history.
+> - **Not implemented (YAGNI):** Appendix C TranslationManager,
+>   JSON/YAML menu files.
+> - **Python 3.10+** (3.9 is end-of-life). python-telegram-bot 22.x.
+
 ## Executive Summary
 
 Transform the existing menu system from `examples/menu.py` and `examples/example_main.py` into a reusable Python package called `telegram-menu` that enables simple creation of complex button menus for Telegram chat bot applications using the `python-telegram-bot` library.

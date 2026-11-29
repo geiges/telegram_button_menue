@@ -1,5 +1,8 @@
 # Telegram Button Menu Package - Design Specification
 
+> **Superseded.** This draft is kept for reference only. The implemented
+> design follows `implementation_plan.md` and the README.
+
 **Version:** 1.0.0  
 **Status:** Approved for Implementation  
 **Date:** 2025-01-XX

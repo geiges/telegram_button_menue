@@ -1,5 +1,7 @@
 # Detailed Data Structures Design - Telegram Menu Package
 
+> **Superseded.** Kept for reference only. See `implementation_plan.md`.
+
 ## Based on Your Requirements
 
 1. ✅ **Option 2: Explicit Fields** in ButtonConfig
