@@ -1,34 +1,33 @@
-"""
-Storage for per-user menu state.
+"""Storage for per-user menu state.
 
-The package stores user selections (values, language) through a small
-optional protocol. The default implementation uses python-telegram-bot's
-context.user_data, which PTB keys by user id, so data stays per-user even
-in group chats. Persistence across restarts comes from PTB's persistence
-backends (e.g. PicklePersistence) and needs no code here.
+The default store uses python-telegram-bot's context.user_data, which PTB
+keys by user id, so data stays per-user even in group chats. Persistence
+across restarts comes from PTB's persistence backends (e.g.
+PicklePersistence) and needs no code here.
 
 Users with an existing database implement the UserDataStore protocol
 (structural typing, no inheritance from this package) and pass it to
-MenuRegistry or BotIntegrator.
+MenuRegistry.
 """
 
-from typing import Any, Callable, Dict, Optional, Protocol, runtime_checkable
+from collections.abc import Awaitable, Callable
+from typing import Any, Protocol, runtime_checkable
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
-# Callable that resolves the user's language (optional customization point)
-LanguageGetter = Callable[[Update, ContextTypes.DEFAULT_TYPE], str]
+from .exceptions import MenuError
+
+LanguageGetter = Callable[[Update, ContextTypes.DEFAULT_TYPE], str | Awaitable[str]]
+"""Optional hook that returns the user's language code (sync or async)."""
 
 
 @runtime_checkable
 class UserDataStore(Protocol):
-    """
-    Storage for per-user menu state.
+    """Storage for per-user menu state.
 
-    Implement this protocol to integrate an existing database. Because it
-    is a Protocol, implementations do not need to inherit from this
-    package.
+    Implement this protocol to use your own database. The user id is
+    available as ``update.effective_user.id``.
 
     Note:
         'language' is a reserved key: it holds the language the user
@@ -42,54 +41,31 @@ class UserDataStore(Protocol):
         key: str,
         default: Any = None,
     ) -> Any:
-        """
-        Return the value stored for this user under key.
-
-        Args:
-            update: Incoming Telegram update
-            context: Handler context
-            key: Data key to retrieve
-            default: Value to return if key is not set
-
-        Returns:
-            The stored value, or default
-        """
+        """Return the value stored for this user under key, or default."""
         ...
 
     async def save(
         self,
         update: Update,
         context: ContextTypes.DEFAULT_TYPE,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ) -> None:
-        """
-        Merge data for this user.
-
-        Args:
-            update: Incoming Telegram update
-            context: Handler context
-            data: Key/value pairs to merge into the user's data
-        """
+        """Merge data into this user's stored values."""
         ...
 
 
 class ContextUserDataStore:
-    """
-    Default store backed by python-telegram-bot's context.user_data.
+    """Default store backed by context.user_data.
 
-    Needs no configuration. PTB keys user_data by user id, so data stays
-    per-user even in group chats. To persist it across restarts, add a
-    persistence backend when building the application:
+    To keep the data across restarts, add a persistence backend:
 
         application = (
             Application.builder()
             .token(token)
-            .persistence(PicklePersistence(filepath="user_data.pickle"))
+            .arbitrary_callback_data(True)
+            .persistence(PicklePersistence(filepath="bot.pickle"))
             .build()
         )
-
-    Example:
-        registry = MenuRegistry()  # uses ContextUserDataStore by default
     """
 
     async def get(
@@ -99,32 +75,26 @@ class ContextUserDataStore:
         key: str,
         default: Any = None,
     ) -> Any:
-        """
-        Return the value stored for this user under key.
+        """Return the value stored for this user under key, or default.
 
-        Args:
-            update: Incoming Telegram update
-            context: Handler context
-            key: Data key to retrieve
-            default: Value to return if key is not set
-
-        Returns:
-            The stored value, or default
+        Updates without a user (e.g. channel posts) have no user_data;
+        default is returned for them.
         """
+        if context.user_data is None:
+            return default
         return context.user_data.get(key, default)
 
     async def save(
         self,
         update: Update,
         context: ContextTypes.DEFAULT_TYPE,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ) -> None:
-        """
-        Merge data for this user.
+        """Merge data into context.user_data.
 
-        Args:
-            update: Incoming Telegram update
-            context: Handler context
-            data: Key/value pairs to merge into context.user_data
+        Raises:
+            MenuError: If the update has no user, so there is nowhere to save.
         """
+        if context.user_data is None:
+            raise MenuError("Cannot save menu data: this update has no user")
         context.user_data.update(data)

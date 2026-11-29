@@ -1,350 +1,216 @@
-"""
-Data models for the telegram-menu package.
+"""Data models and the loader that turns a menu dict into them."""
 
-This module contains the core dataclasses for menu configuration.
-"""
-
-import base64
-import json
-
-from dataclasses import dataclass, field
-from typing import Callable, Optional, Union, List, Dict, Any
-from enum import Enum
-
-from .config import (
-    CALLBACK_DATA_MAX_LENGTH,
-    CALLBACK_DATA_SEPARATOR,
-    ButtonAction,
-    TranslationDict,
-)
-from .exceptions import CallbackDataError
-from .storage import UserDataStore
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
+from typing import Any
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from .config import (
+    SPECIAL_TARGETS,
+    ButtonAction,
+    SaveFunc,
+    TranslationDict,
+    VisibleFunc,
+)
+from .exceptions import MenuConfigError
+from .storage import UserDataStore
 
-# ============================================================================
-# Button Configuration
-# ============================================================================
+
+@dataclass(frozen=True)
+class MenuCallback:
+    """The callback_data object attached to every menu button.
+
+    PTB's arbitrary callback data keeps it on the server and sends Telegram
+    only a random id. The handler looks the button up by position, so a
+    client cannot inject values.
+    """
+
+    menu_id: str
+    row: int
+    col: int
+
 
 @dataclass
 class ButtonConfig:
-    """
-    Configuration for a single menu button.
-    
-    All fields are optional and have sensible defaults.
-    Either `text` or `translation_key` must be provided for the button to display.
-    
-    Attributes:
-        text: Direct text to display on the button
-        translation_key: Key to look up in translations dict
-        target_menu: Menu ID to navigate to when button is clicked
-            (special targets: '_back', '_close', '_root')
-        action: The action type (navigate, select, toggle)
-        value: Value to save/select (for SELECT/TOGGLE actions)
-        parameter: Which user parameter this affects
-        visible: Optional callable (update, context, store) -> bool;
-            the button is only shown if it returns True
-        callback_data: Manual callback_data override (legacy support)
-        show_para: Parameter to show as suffix (legacy support)
-        metadata: Additional metadata, serialized into callback_data
-    """
-    
-    # Display
-    text: Optional[str] = None
-    translation_key: Optional[str] = None
-    
-    # Navigation
-    target_menu: Optional[str] = None
+    """One button. See ButtonConfigDict for what each field does."""
+
+    text: str | None = None
+    translation_key: str | None = None
+    target_menu: str | None = None
     action: ButtonAction = ButtonAction.NAVIGATE
-    
-    # User Input
-    value: Optional[Union[str, int, float]] = None
-    parameter: Optional[str] = None
-    
-    # Visibility
-    visible: Optional[Callable[..., bool]] = None
-    
-    # Legacy Support
-    callback_data: Optional[str] = None
-    show_para: Optional[str] = None
-    
-    # Metadata
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    
-    def get_display_text(self, translations: Optional[TranslationDict], language: str) -> str:
-        """
-        Get the display text for this button in the specified language.
-        
-        Args:
-            translations: Optional translation dictionary
-            language: Language code (e.g., 'en', 'de', 'fr')
-            
-        Returns:
-            The text to display on the button
-        """
-        if self.text:
-            return self.text
-        if self.translation_key and translations:
-            return translations.get(self.translation_key, {}).get(language, self.translation_key)
-        return self.translation_key or self.text or ""
-    
-    def serialize_callback(self, menu_id: str) -> str:
-        """
-        Serialize this button to the compact callback data format.
-        
-        Format: {short_id}:{action}:{base64_payload}
-        - short_id: First 2 characters of the containing menu's ID
-        - action: 1-char ButtonAction value (n, s, t)
-        - payload: URL-safe base64 of the JSON payload
-          {"t": target_menu, "v": value, "p": parameter}, merged with
-          any button metadata keys
-        
-        The result is guaranteed to be at most CALLBACK_DATA_MAX_LENGTH
-        (64) bytes, Telegram's limit for callback_data.
-        
-        Args:
-            menu_id: ID of the menu this button belongs to
-            
-        Returns:
-            The callback_data string
-            
-        Raises:
-            CallbackDataError: If the serialized data would exceed the
-                64-byte limit (a truncated payload could not be parsed
-                back, so truncating silently is not an option)
-        """
-        payload: Dict[str, Any] = {}
-        if self.target_menu:
-            payload['t'] = self.target_menu
-        if self.value is not None:
-            payload['v'] = self.value
-        if self.parameter:
-            payload['p'] = self.parameter
-        payload.update(self.metadata)
-        
-        short_id = menu_id[:2]
-        encoded = base64.urlsafe_b64encode(
-            json.dumps(payload, separators=(',', ':')).encode('utf-8')
-        ).decode('ascii')
-        callback = CALLBACK_DATA_SEPARATOR.join(
-            (short_id, self.action.value, encoded)
-        )
-        if len(callback) > CALLBACK_DATA_MAX_LENGTH:
-            raise CallbackDataError(
-                f"Serialized callback data exceeds "
-                f"{CALLBACK_DATA_MAX_LENGTH} bytes",
-                callback_data=callback[:CALLBACK_DATA_MAX_LENGTH],
-            )
-        return callback
+    value: Any = None
+    parameter: str | None = None
+    visible: VisibleFunc | None = None
+    show_para: str | None = None
 
-
-def parse_callback_data(callback_data: str) -> Dict[str, Any]:
-    """
-    Parse callback data produced by ButtonConfig.serialize_callback.
-    
-    Inverse of the serialization in design_specification.md section 2.1.
-    
-    Args:
-        callback_data: The callback data string from a Telegram update
-        
-    Returns:
-        Dict with 'short_id' and 'action' (1-char string), plus the
-        payload keys: 't' (target menu), 'v' (value), 'p' (parameter)
-        and any button metadata keys.
-        
-    Raises:
-        CallbackDataError: If the callback data does not match the
-            expected format or the payload cannot be decoded
-    """
-    parts = callback_data.split(CALLBACK_DATA_SEPARATOR, 2)
-    if len(parts) < 3:
-        raise CallbackDataError(
-            "Callback data does not match the "
-            "'{short_id}:{action}:{base64_payload}' format",
-            callback_data=callback_data,
-        )
-    
-    short_id, action, encoded_payload = parts
-    
-    result: Dict[str, Any] = {
-        'short_id': short_id,
-        'action': action,
-    }
-    
-    padded = encoded_payload + '=' * (-len(encoded_payload) % 4)
-    try:
-        decoded = base64.urlsafe_b64decode(padded.encode('utf-8'))
-        result.update(json.loads(decoded.decode('utf-8')))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise CallbackDataError(
-            "Failed to decode callback data payload",
-            callback_data=callback_data,
-        ) from exc
-    
-    return result
-
-
-# ============================================================================
-# Menu Configuration
-# ============================================================================
 
 @dataclass
 class MenuConfig:
-    """
-    Configuration for a complete menu.
-    
-    A menu consists of a title, a 2D layout of buttons, and various settings
-    for parameter handling and display.
-    
-    Attributes:
-        menu_id: Unique identifier for this menu (replaces 'pattern')
-        title: Direct title text
-        title_key: Translation key for title
-        image_path: Optional image to display with menu
-        layout: 2D array of buttons (rows x columns)
-        parameter: Default parameter name for this menu
-        save_func: Name of save function to use
-        show_settings: Whether to display current parameter value
-        additional_setup: Additional data to pass to save functions
-        parent_menu: Default menu to return to (for BACK buttons)
-        metadata: Additional metadata for this menu
-    """
-    
-    # Identification
+    """One menu. See MenuConfigDict for what each field does."""
+
     menu_id: str
-    pattern: Optional[str] = None  # For backward compatibility
-    
-    # Display
-    title: Optional[str] = None
-    title_key: Optional[str] = None
-    image_path: Optional[str] = None
-    
-    # Layout
-    layout: List[List[ButtonConfig]] = field(default_factory=list)
-    
-    # Parameter Handling
-    parameter: Optional[str] = None
-    save_func: Optional[Union[str, Callable]] = None
+    title: str | None = None
+    title_key: str | None = None
+    image_path: str | None = None
+    layout: list[list[ButtonConfig]] = field(default_factory=list)
+    parameter: str | None = None
+    save_func: str | SaveFunc | None = None
     show_settings: bool = False
-    additional_setup: Dict[str, Any] = field(default_factory=dict)
-    
-    # Navigation
-    parent_menu: Optional[str] = None
-    
-    # Metadata
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    
-    def get_title(self, translations: Optional[TranslationDict], language: str) -> str:
-        """
-        Get the title for this menu in the specified language.
-        
-        Args:
-            translations: Optional translation dictionary
-            language: Language code
-            
-        Returns:
-            The menu title
-        """
-        if self.title:
-            return self.title
-        if self.title_key and translations:
-            return translations.get(self.title_key, {}).get(language, self.title_key)
-        return self.menu_id
-    
-    def get_effective_layout(
-        self,
-        update: Optional[Any] = None,
-        context: Optional[Any] = None,
-        store: Optional[Any] = None,
-        translations: Optional[TranslationDict] = None,
-        language: str = "en"
-    ) -> List[List[ButtonConfig]]:
-        """
-        Get the layout, filtered by button visibility.
-        
-        Buttons with a `visible` callback are only kept if it returns True.
-        If update, context or store are missing (e.g. when rendering for
-        validation without a real update), the full layout is returned.
-        
-        Args:
-            update: Telegram update object
-            context: Telegram context object
-            store: User data store
-            translations: Translation dictionary (passed through for
-                symmetry with get_title; visibility callbacks read the
-                store, not translations)
-            language: Current language
-            
-        Returns:
-            The (possibly filtered) layout
-        """
-        if not update or not context or not store:
-            return self.layout
-        
-        filtered_layout = []
-        for row in self.layout:
-            filtered_row = [
-                button for button in row
-                if not button.visible or button.visible(update, context, store)
-            ]
-            if filtered_row:
-                filtered_layout.append(filtered_row)
-        return filtered_layout
+    additional_setup: dict[str, Any] = field(default_factory=dict)
+    parent_menu: str | None = None
 
+    def button_at(self, row: int, col: int) -> ButtonConfig | None:
+        """Return the button at layout[row][col], or None if there is none."""
+        if 0 <= row < len(self.layout) and 0 <= col < len(self.layout[row]):
+            return self.layout[row][col]
+        return None
 
-# ============================================================================
-# Menu System Configuration
-# ============================================================================
-
-@dataclass
-class MenuSystemConfig:
-    """
-    Complete configuration for a menu system.
-    
-    Contains all menus, translations, and global settings.
-    """
-    
-    menus: Dict[str, MenuConfig] = field(default_factory=dict)
-    translations: TranslationDict = field(default_factory=dict)
-    default_language: str = "en"
-    save_functions: Dict[str, Callable] = field(default_factory=dict)
-    metadata: Dict[str, Any] = field(default_factory=dict)
-
-
-# ============================================================================
-# Save Context
-# ============================================================================
 
 @dataclass
 class SaveContext:
+    """Everything a save function gets to work with.
+
+    Attributes:
+        update: The Telegram update of the button press.
+        context: The handler context.
+        store: The user data store of the registry.
+        parameter: The parameter to save.
+        value: The button's value (None for toggle buttons).
+        button_config: The pressed button.
+        menu_config: The menu the button belongs to.
+        additional_setup: The menu's additional_setup dict.
     """
-    Context object passed to all save functions.
-    
-    Provides complete information for save operations:
-    - Bot update and context
-    - Store for per-user data operations
-    - What to save (parameter and value)
-    - Configuration context (button and menu configs)
-    - Additional setup data
-    
-    This allows save functions to be completely flexible while
-    receiving all necessary information in a type-safe manner.
-    """
-    
-    # Bot context
+
     update: Update
     context: ContextTypes.DEFAULT_TYPE
-    
-    # Store for per-user data operations
-    store: 'UserDataStore'
-    
-    # What to save
+    store: UserDataStore
     parameter: str
     value: Any
-    
-    # Configuration context
     button_config: ButtonConfig
     menu_config: MenuConfig
-    additional_setup: Dict[str, Any]
+    additional_setup: dict[str, Any]
+
+
+def translate(
+    translations: TranslationDict, key: str, language: str, default_language: str
+) -> str:
+    """Look up key in language, then default_language, ignoring case.
+
+    Returns the key itself if no translation exists, so a missing entry is
+    visible but does not crash the bot.
+    """
+    entry = {code.lower(): text for code, text in translations.get(key, {}).items()}
+    return entry.get(language.lower()) or entry.get(default_language.lower()) or key
+
+
+_BUTTON_KEYS = {f.name for f in fields(ButtonConfig)}
+_MENU_KEYS = {f.name for f in fields(MenuConfig)} - {"menu_id"}
+
+
+def load_menus(
+    raw: Mapping[str, Mapping[str, Any]], save_functions: Mapping[str, SaveFunc]
+) -> dict[str, MenuConfig]:
+    """Turn a menu dict into MenuConfig objects and check it.
+
+    Args:
+        raw: ``{menu_id: MenuConfigDict}``
+        save_functions: Names that a menu's ``save_func`` may refer to.
+
+    Returns:
+        ``{menu_id: MenuConfig}``
+
+    Raises:
+        MenuConfigError: On unknown keys, missing button text, invalid
+            actions, unknown target/parent menus or save functions, and
+            select/toggle buttons without a parameter or value.
+    """
+    if not isinstance(raw, Mapping) or not raw:
+        raise MenuConfigError("Menus must be a non-empty dict {menu_id: menu}")
+    menus = {menu_id: _load_menu(menu_id, spec) for menu_id, spec in raw.items()}
+    for menu in menus.values():
+        _check_links(menu, menus, save_functions)
+    return menus
+
+
+def _check_keys(spec: Mapping[str, Any], allowed: set[str], where: str) -> None:
+    unknown = set(spec) - allowed
+    if unknown:
+        raise MenuConfigError(
+            f"{where}: unknown key(s) {sorted(unknown)}, allowed: {sorted(allowed)}"
+        )
+
+
+def _load_menu(menu_id: str, spec: Mapping[str, Any]) -> MenuConfig:
+    where = f"menu {menu_id!r}"
+    if not isinstance(spec, Mapping):
+        raise MenuConfigError(f"{where}: must be a dict")
+    _check_keys(spec, _MENU_KEYS, where)
+    rows = spec.get("layout", [])
+    if not isinstance(rows, list) or not all(isinstance(r, list) for r in rows):
+        raise MenuConfigError(f"{where}: 'layout' must be a list of rows (lists)")
+    layout = [
+        [_load_button(b, f"{where}, button [{r}][{c}]") for c, b in enumerate(row)]
+        for r, row in enumerate(rows)
+    ]
+    other = {k: v for k, v in spec.items() if k != "layout"}
+    return MenuConfig(menu_id=menu_id, layout=layout, **other)
+
+
+def _load_button(spec: Mapping[str, Any], where: str) -> ButtonConfig:
+    if not isinstance(spec, Mapping):
+        raise MenuConfigError(f"{where}: must be a dict")
+    _check_keys(spec, _BUTTON_KEYS, where)
+    try:
+        action = ButtonAction(spec.get("action", ButtonAction.NAVIGATE))
+    except ValueError:
+        choices = [a.value for a in ButtonAction]
+        raise MenuConfigError(
+            f"{where}: unknown action {spec['action']!r}, use one of {choices}"
+        ) from None
+    button = ButtonConfig(**{**spec, "action": action})
+    if not (button.text or button.translation_key):
+        raise MenuConfigError(f"{where}: needs 'text' or 'translation_key'")
+    if button.visible is not None and not callable(button.visible):
+        raise MenuConfigError(f"{where}: 'visible' must be a function")
+    return button
+
+
+def _check_links(
+    menu: MenuConfig,
+    menus: Mapping[str, MenuConfig],
+    save_functions: Mapping[str, SaveFunc],
+) -> None:
+    where = f"menu {menu.menu_id!r}"
+    if menu.parent_menu is not None and menu.parent_menu not in menus:
+        raise MenuConfigError(f"{where}: unknown parent_menu {menu.parent_menu!r}")
+    if isinstance(menu.save_func, str):
+        if menu.save_func not in save_functions:
+            raise MenuConfigError(
+                f"{where}: unknown save_func {menu.save_func!r}, "
+                f"registered: {sorted(save_functions)}"
+            )
+    elif menu.save_func is not None and not callable(menu.save_func):
+        raise MenuConfigError(f"{where}: 'save_func' must be a name or a function")
+    if menu.show_settings and not menu.parameter:
+        raise MenuConfigError(f"{where}: 'show_settings' needs a 'parameter'")
+
+    for r, row in enumerate(menu.layout):
+        for c, button in enumerate(row):
+            bwhere = f"{where}, button [{r}][{c}]"
+            target = button.target_menu
+            if target is not None and target not in menus:
+                if target not in SPECIAL_TARGETS:
+                    raise MenuConfigError(f"{bwhere}: unknown target_menu {target!r}")
+            if button.action is ButtonAction.NAVIGATE:
+                if target is None:
+                    raise MenuConfigError(f"{bwhere}: needs a 'target_menu'")
+                continue
+            if not (button.parameter or menu.parameter):
+                raise MenuConfigError(
+                    f"{bwhere}: {button.action.value} button needs a 'parameter' "
+                    "(on the button or the menu)"
+                )
+            if button.action is ButtonAction.SELECT and button.value is None:
+                raise MenuConfigError(f"{bwhere}: select button needs a 'value'")

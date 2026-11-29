@@ -1,156 +1,82 @@
-"""
-Type definitions and constants for the telegram-menu package.
+"""Constants, enums and the dict schema of a menu file.
 
-This module contains TypedDict definitions for configuration structures,
-which allows for both dictionary-based configuration (for JSON/YAML files)
-and dataclass-based configuration (for Python code).
+A menu file is a plain Python dict ``{menu_id: MenuConfigDict}``. The
+TypedDicts below document every allowed key; annotate your dict with them
+to get type checking in your editor:
+
+    MENUS: dict[str, MenuConfigDict] = {...}
 """
 
-from typing import TypedDict, Optional, Union, List, Dict, Callable, Any
+from collections.abc import Awaitable, Callable
 from enum import Enum
+from typing import TYPE_CHECKING, Any, TypedDict
 
+from telegram import Update
+from telegram.ext import ContextTypes
 
-# ============================================================================
-# Translation Types
-# ============================================================================
-
-TranslationEntry = Dict[str, str]
-"""A single translation entry: {language_code: translated_text}"""
-
-TranslationDict = Dict[str, TranslationEntry]
-"""Complete translation dictionary: {translation_key: {language_code: text}}"""
-
-
-# ============================================================================
-# Button Action Types
-# ============================================================================
-
-class ButtonAction(str, Enum):
-    """
-    Enum of supported button actions.
-    
-    1-char values per the compact callback data format:
-    {short_id}:{action}:{base64_payload}
-    
-    Back and close navigation use NAVIGATE with special targets
-    (`_back`, `_close`, `_root`) instead of dedicated actions.
-    """
-    NAVIGATE = "n"
-    SELECT = "s"
-    TOGGLE = "t"
-
-
-# ============================================================================
-# Configuration Dictionary Types
-# ============================================================================
-
-class ButtonConfigDict(TypedDict, total=False):
-    """
-    Dictionary-based configuration for a button.
-    
-    This allows buttons to be defined as dictionaries, which is useful for
-    loading from JSON or YAML configuration files.
-    
-    All fields are optional and have sensible defaults.
-    Either `text` or `translation_key` should be provided.
-    """
-    # Display
-    text: Optional[str]
-    translation_key: Optional[str]
-    
-    # Navigation
-    target_menu: Optional[str]
-    action: Optional[str]  # String version of ButtonAction
-    
-    # User Input
-    value: Optional[Union[str, int, float]]
-    parameter: Optional[str]
-    
-    # Visibility
-    visible: Optional[Callable]  # (update, context, store) -> bool
-    
-    # Legacy Support
-    callback_data: Optional[str]
-    show_para: Optional[str]  # For backward compatibility
-    
-    # Metadata
-    metadata: Optional[Dict[str, Any]]
-
-
-class MenuConfigDict(TypedDict, total=False):
-    """
-    Dictionary-based configuration for a menu.
-    
-    This allows menus to be defined as dictionaries for loading from
-    configuration files.
-    """
-    # Identification
-    menu_id: str
-    pattern: Optional[str]  # For backward compatibility
-    
-    # Display
-    title: Optional[str]
-    title_key: Optional[str]
-    image_path: Optional[str]
-    
-    # Layout
-    layout: Optional[List[List[ButtonConfigDict]]]
-    keyboard_layout: Optional[List[List[ButtonConfigDict]]]  # Legacy
-    
-    # Parameter Handling
-    parameter: Optional[str]
-    save_func: Optional[Union[str, Callable]]
-    save_func_call: Optional[Callable]  # Legacy
-    show_settings: Optional[bool]
-    additional_setup: Optional[Dict[str, Any]]
-    
-    # Navigation
-    parent_menu: Optional[str]
-    
-    # Metadata
-    metadata: Optional[Dict[str, Any]]
-
-
-class MenuSystemConfigDict(TypedDict, total=False):
-    """
-    Complete system configuration as a dictionary.
-    
-    This can be loaded from JSON or YAML files.
-    """
-    menus: Dict[str, MenuConfigDict]
-    translations: TranslationDict
-    default_language: str
-    save_functions: Dict[str, Callable]
-    metadata: Dict[str, Any]
-
-
-# ============================================================================
-# Save Function Types
-# ============================================================================
-
-from typing import TYPE_CHECKING, Union, Callable, Awaitable
+from .storage import UserDataStore
 
 if TYPE_CHECKING:
     from .models import SaveContext
 
-SaveFunc = Union[
-    Callable[["SaveContext"], None],
-    Callable[["SaveContext"], Awaitable[None]]
+
+class ButtonAction(str, Enum):
+    """What happens when a button is pressed.
+
+    NAVIGATE: show ``target_menu``.
+    SELECT: save ``value`` with the menu's save function, then show
+        ``target_menu`` (or the same menu again if it is not set).
+    TOGGLE: flip the parameter with ``toggle_parameter``, then show
+        ``target_menu`` (or the same menu again).
+    """
+
+    NAVIGATE = "navigate"
+    SELECT = "select"
+    TOGGLE = "toggle"
+
+
+BACK = "_back"
+"""Special target: the menu's ``parent_menu``, or the root menu."""
+CLOSE = "_close"
+"""Special target: delete the menu message."""
+ROOT = "_root"
+"""Special target: the root menu."""
+SPECIAL_TARGETS = frozenset({BACK, CLOSE, ROOT})
+
+TranslationDict = dict[str, dict[str, str]]
+"""``{translation_key: {language_code: text}}``"""
+
+SaveFunc = Callable[["SaveContext"], Awaitable[None] | None]
+"""A save function takes a SaveContext. It may be sync or async."""
+
+VisibleFunc = Callable[
+    [Update, ContextTypes.DEFAULT_TYPE, UserDataStore], bool | Awaitable[bool]
 ]
-"""Type alias for save functions (supports both sync and async)."""
+"""Decides if a button is shown. It may be sync or async."""
 
 
-# ============================================================================
-# Constants
-# ============================================================================
+class ButtonConfigDict(TypedDict, total=False):
+    """One button. Needs ``text`` or ``translation_key``."""
 
-DEFAULT_LANGUAGE = "en"
-"""Default language code."""
+    text: str
+    translation_key: str
+    target_menu: str  # a menu id or one of _back, _close, _root
+    action: str  # "navigate" (default), "select" or "toggle"
+    value: Any  # value saved by a "select" button
+    parameter: str  # overrides the menu's parameter for this button
+    visible: VisibleFunc
+    show_para: str  # append the user's current value of this parameter
 
-CALLBACK_DATA_SEPARATOR = ":"
-CALLBACK_DATA_MAX_LENGTH = 64
-"""Telegram's hard limit for callback_data strings, in bytes."""
-"""Separator used in auto-generated callback_data."""
 
-MAX_CALLBACK_DATA_LENGTH = 64
-"""Maximum length for Telegram callback_data (bytes)."""
+class MenuConfigDict(TypedDict, total=False):
+    """One menu. The menu id is the key in the outer dict."""
+
+    title: str  # HTML is allowed (parse mode is HTML)
+    title_key: str
+    image_path: str  # send the menu as a photo with the title as caption
+    layout: list[list[ButtonConfigDict]]
+    parameter: str  # parameter saved by this menu's select/toggle buttons
+    save_func: str | SaveFunc  # name of a registered function, or the function
+    show_settings: bool  # show the current value of parameter under the title
+    additional_setup: dict[str, Any]  # extra data saved together with a value
+    parent_menu: str  # where _back goes
