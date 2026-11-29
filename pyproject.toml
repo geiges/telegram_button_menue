@@ -45,3 +45,6 @@ python_version = "3.10"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "--cov=telegram_menu --cov-report=term-missing"
+
+[tool.setuptools.package-data]
+telegram_menu = ["py.typed"]
