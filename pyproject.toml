@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "telegram-menu"
-version = "0.1.0"
+version = "0.2.0"
 description = "Build complex inline button menus for python-telegram-bot from one dict"
 readme = "README.md"
 license = { text = "MIT" }

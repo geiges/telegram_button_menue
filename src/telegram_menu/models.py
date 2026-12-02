@@ -13,6 +13,7 @@ from .config import (
     SPECIAL_TARGETS,
     ButtonAction,
     SaveFunc,
+    TitleFunc,
     TranslationDict,
     VisibleFunc,
 )
@@ -67,6 +68,7 @@ class MenuConfig:
     menu_id: str
     title: str | None = None
     title_key: str | None = None
+    title_func: TitleFunc | None = None
     image_path: str | None = None
     layout: list[list[ButtonConfig]] = field(default_factory=list)
     parameter: str | None = None
@@ -183,6 +185,9 @@ def _load_menu(menu_id: str, spec: Mapping[str, Any]) -> MenuConfig:
     _check_keys(spec, _MENU_KEYS, _MENU_STR_KEYS, where)
     if not isinstance(spec.get("additional_setup", {}), Mapping):
         raise MenuConfigError(f"{where}: 'additional_setup' must be a dict")
+    title_func = spec.get("title_func")
+    if title_func is not None and not callable(title_func):
+        raise MenuConfigError(f"{where}: 'title_func' must be a function")
     image_path = spec.get("image_path")
     if image_path is not None and not Path(image_path).is_file():
         raise MenuConfigError(f"{where}: image_path {image_path!r} is not a file")

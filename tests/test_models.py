@@ -52,6 +52,7 @@ def main_with(button=None, **menu):
         (main_with(save_func=42), "'save_func' must be"),
         (main_with(show_settings=True), "'show_settings' needs"),
         (main_with(title=5), "'title' must be a string"),
+        (main_with(title_func="x"), "'title_func' must be a function"),
         (main_with({"text": 5, "target_menu": "main"}), "'text' must be a string"),
         (main_with(additional_setup=[1]), "'additional_setup' must be a dict"),
         (main_with(image_path="/no/such.png"), "is not a file"),

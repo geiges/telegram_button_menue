@@ -31,6 +31,7 @@ from .config import (
     ButtonConfigDict,
     MenuConfigDict,
     SaveFunc,
+    TitleFunc,
     TranslationDict,
 )
 from .exceptions import MenuConfigError, MenuError, SaveFunctionError
@@ -39,7 +40,7 @@ from .models import ButtonConfig, MenuCallback, MenuConfig, SaveContext
 from .registry import MenuRegistry
 from .storage import ContextUserDataStore, LanguageGetter, UserDataStore
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "BACK",
@@ -60,6 +61,7 @@ __all__ = [
     "SaveContext",
     "SaveFunc",
     "SaveFunctionError",
+    "TitleFunc",
     "TranslationDict",
     "UserDataStore",
     "save_parameter",

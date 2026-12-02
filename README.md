@@ -73,6 +73,7 @@ links raise `MenuConfigError` when `MenuRegistry` is created.
 | Key | Meaning |
 |---|---|
 | `title` / `title_key` | Text, or translation key, shown above the buttons. Telegram HTML: write `&amp;` and `&lt;` for a literal `&` and `<`. |
+| `title_func` | `f(update, context, store) -> str` (sync or async), called on every render. Wins over `title` / `title_key`; `show_settings` is still appended. It runs before the buttons' `visible` functions. |
 | `layout` | List of rows; each row is a list of buttons. |
 | `parameter` | Name of the value that this menu's select/toggle buttons save. |
 | `save_func` | How a `select` value is saved: the name of a registered function, or the function itself. Default `save_parameter`. |
@@ -98,6 +99,25 @@ parameter becomes `"yes"`.
 
 Annotate your dict with `dict[str, MenuConfigDict]` to get these keys checked
 by your editor or mypy.
+
+A live status title with a Refresh button: a navigate button whose
+`target_menu` is the menu itself renders it again, calling `title_func` anew.
+
+```python
+async def status_title(update, context, store):
+    temp = await read_sensor()  # your own code
+    return f"<b>Status</b>\nTemperature: {temp} °C"
+
+MENUS = {
+    "status": {
+        "title_func": status_title,
+        "layout": [
+            [{"text": "Refresh", "target_menu": "status"}],
+            [{"text": "Close", "target_menu": "_close"}],
+        ],
+    },
+}
+```
 
 ## Translations
 

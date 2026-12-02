@@ -139,9 +139,16 @@ class MenuHandlers:
         Returns:
             The HTML text and the keyboard. Only visible buttons are included,
             and they only work for the user of update.
+
+        The title (including ``title_func``) is built before any ``visible``
+        function is called, so a ``title_func`` may prepare data that the
+        ``visible`` functions of the same menu read. Errors in ``title_func``
+        propagate.
         """
         language = await self.language(update, context)
-        if menu.title:
+        if menu.title_func:
+            text = await _resolve(menu.title_func(update, context, self.store))
+        elif menu.title:
             text = menu.title
         elif menu.title_key:
             text = self._t(menu.title_key, language)

@@ -54,6 +54,11 @@ VisibleFunc = Callable[
 ]
 """Decides if a button is shown. It may be sync or async."""
 
+TitleFunc = Callable[
+    [Update, ContextTypes.DEFAULT_TYPE, UserDataStore], str | Awaitable[str]
+]
+"""Builds a menu title on every render. It may be sync or async."""
+
 
 class ButtonConfigDict(TypedDict, total=False):
     """One button. Needs ``text`` or ``translation_key``."""
@@ -73,6 +78,7 @@ class MenuConfigDict(TypedDict, total=False):
 
     title: str  # HTML is allowed (parse mode is HTML)
     title_key: str
+    title_func: TitleFunc  # builds the title on every render; wins over title
     image_path: str  # send the menu as a photo with the title as caption
     layout: list[list[ButtonConfigDict]]
     parameter: str  # parameter saved by this menu's select/toggle buttons

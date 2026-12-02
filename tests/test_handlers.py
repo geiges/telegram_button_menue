@@ -301,3 +301,62 @@ async def test_close_inaccessible_message_does_nothing(registry, context):
     update = press(registry, "main", 2, 0, message=False)
     await registry.handlers.on_callback(update, context)
     update.callback_query.delete_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_title_func_sync_and_async_wins_over_title(context, is_async):
+    def sync_title(update, context, store):
+        return f"Live {update.effective_user.id}"
+
+    async def async_title(update, context, store):
+        return sync_title(update, context, store)
+
+    menus = make_menus()
+    menus["main"]["title"] = "static"
+    menus["main"]["title_func"] = async_title if is_async else sync_title
+    registry = MenuRegistry(menus, translations=TRANSLATIONS)
+    text, _ = await registry.handlers.render(
+        make_update(), context, registry.menus["main"]
+    )
+    assert text == "Live 7"
+
+
+async def test_title_func_keeps_show_settings(context):
+    menus = make_menus()
+    menus["language"]["title_func"] = lambda *a: "Live"
+    registry = MenuRegistry(menus, translations=TRANSLATIONS)
+    context.user_data["language"] = "de"
+    text, _ = await registry.handlers.render(
+        make_update(), context, registry.menus["language"]
+    )
+    assert text == "Live\n(selected: <b>de</b>)"
+
+
+async def test_title_func_error_propagates(context):
+    def broken(update, context, store):
+        raise RuntimeError("boom")
+
+    menus = make_menus()
+    menus["main"]["title_func"] = broken
+    registry = MenuRegistry(menus)
+    with pytest.raises(RuntimeError, match="boom"):
+        await registry.handlers.render(make_update(), context, registry.menus["main"])
+
+
+async def test_title_func_runs_before_visible(context):
+    calls = []
+
+    def title(update, context, store):
+        calls.append("title")
+        return "Live"
+
+    def visible(update, context, store):
+        calls.append("visible")
+        return True
+
+    menus = make_menus()
+    menus["main"]["title_func"] = title
+    menus["main"]["layout"][0][0]["visible"] = visible
+    registry = MenuRegistry(menus)
+    await registry.handlers.render(make_update(), context, registry.menus["main"])
+    assert calls == ["title", "visible"]
